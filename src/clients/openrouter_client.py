@@ -20,6 +20,7 @@ from openai import AsyncOpenAI
 from src.clients.xai_client import TradingDecision, DailyUsageTracker
 from src.config.settings import settings
 from src.utils.logging_setup import TradingLoggerMixin, log_error_with_context
+from src.utils.signal_thresholds import SignalThresholds
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +583,27 @@ class OpenRouterClient(TradingLoggerMixin):
             "max_trade_value",
             cash * settings.trading.max_position_size_pct / 100,
         )
+        signal_thresholds = market_data.get("signal_thresholds") or portfolio_data.get("signal_thresholds")
+        signal_block = ""
+        if signal_thresholds:
+            if isinstance(signal_thresholds, SignalThresholds):
+                signal_block = f"\n\n{signal_thresholds.to_prompt_block()}"
+            elif isinstance(signal_thresholds, dict):
+                notes = signal_thresholds.get("notes", [])
+                if isinstance(notes, (list, tuple)):
+                    notes_str = "; ".join(str(note) for note in notes) if notes else "none"
+                else:
+                    notes_str = str(notes)
+                signal_block = (
+                    "\n\nAdaptive signal thresholds:\n"
+                    f"- news_relevance_floor={float(signal_thresholds.get('news_relevance_floor', 0.0)):.2f}\n"
+                    f"- forecaster_confidence_floor={float(signal_thresholds.get('forecaster_confidence_floor', 0.0)):.2f}\n"
+                    f"- risk_confidence_floor={float(signal_thresholds.get('risk_confidence_floor', 0.0)):.2f}\n"
+                    f"- trader_confidence_floor={float(signal_thresholds.get('trader_confidence_floor', 0.0)):.2f}\n"
+                    f"- healthy_signals={signal_thresholds.get('healthy_signals', 0)}/{signal_thresholds.get('available_signals', 0)}\n"
+                    f"- missing_signals={signal_thresholds.get('missing_signals', 0)}\n"
+                    f"- notes={notes_str}"
+                )
 
         truncated_news = (
             news_summary[:800] + "..." if len(news_summary) > 800 else news_summary
@@ -598,6 +620,7 @@ Available cash: ${cash:,.2f} | Max trade value: ${max_trade_value:,.2f}
 
 News/Context:
 {truncated_news}
+{signal_block}
 
 Instructions:
 - Estimate the true probability of the event.

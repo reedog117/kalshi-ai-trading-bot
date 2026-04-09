@@ -15,6 +15,7 @@ from src.utils.logging_setup import get_trading_logger
 from src.clients.xai_client import XAIClient
 from src.clients.kalshi_client import KalshiClient
 from src.clients.model_router import ModelRouter
+from src.utils.signal_thresholds import build_signal_thresholds
 
 
 def _calculate_dynamic_quantity(
@@ -107,16 +108,12 @@ async def _run_ensemble_decision(
         if debate_result.get("error"):
             logger.warning(f"Ensemble debate had error: {debate_result['error']}")
 
-        # If debate produced a valid action, return it
         action = debate_result.get("action", "SKIP").upper()
-        if action in ("BUY", "SELL"):
-            logger.info(
-                f"Ensemble decision: {action} {debate_result.get('side')} "
-                f"confidence={debate_result.get('confidence'):.2f}"
-            )
-            return debate_result
-
-        return None
+        logger.info(
+            f"Ensemble decision: {action} {debate_result.get('side')} "
+            f"confidence={debate_result.get('confidence'):.2f}"
+        )
+        return debate_result
 
     except Exception as e:
         logger.error(f"Ensemble decision failed: {e}", exc_info=True)
@@ -328,6 +325,7 @@ async def make_decision_for_market(
 
         # --- Multi-Agent Ensemble Decision (when enabled) ---
         decision = None
+        signal_thresholds = None
         if multi_model_ensemble and model_router:
             logger.info(f"Running multi-agent ensemble for {market.market_id}")
             ensemble_result = await _run_ensemble_decision(
@@ -336,6 +334,14 @@ async def make_decision_for_market(
                 model_router=model_router,
             )
             if ensemble_result:
+                signal_thresholds = build_signal_thresholds(
+                    market_data=market_data,
+                    step_results=ensemble_result.get("step_results", {}),
+                    news_summary=news_summary,
+                    base_trade_confidence=settings.trading.min_confidence_to_trade,
+                )
+                market_data["signal_thresholds"] = signal_thresholds.to_dict()
+                portfolio_data["signal_thresholds"] = signal_thresholds.to_dict()
                 from src.clients.xai_client import TradingDecision
                 decision = TradingDecision(
                     action=ensemble_result.get("action", "SKIP"),
@@ -352,6 +358,13 @@ async def make_decision_for_market(
 
         # --- Fallback: Single-model decision ---
         if decision is None:
+            signal_thresholds = build_signal_thresholds(
+                market_data=market_data,
+                news_summary=news_summary,
+                base_trade_confidence=settings.trading.min_confidence_to_trade,
+            )
+            market_data["signal_thresholds"] = signal_thresholds.to_dict()
+            portfolio_data["signal_thresholds"] = signal_thresholds.to_dict()
             decision = await xai_client.get_trading_decision(
                 market_data=market_data,
                 portfolio_data=portfolio_data,
@@ -380,7 +393,8 @@ async def make_decision_for_market(
             market.market_id, decision_action, confidence, total_analysis_cost
         )
 
-        if decision.action == "BUY" and decision.confidence >= settings.trading.min_confidence_to_trade:
+        threshold = signal_thresholds.trader_confidence_floor if signal_thresholds else settings.trading.min_confidence_to_trade
+        if decision.action == "BUY" and decision.confidence >= threshold:
             price = market.yes_price if decision.side == "YES" else market.no_price
             
             # Apply Grok4 edge filtering - 10% minimum edge requirement
@@ -514,7 +528,23 @@ async def make_decision_for_market(
                     max_hold_hours=exit_strategy['max_hold_hours'],
                     target_confidence_change=exit_strategy['target_confidence_change']
                 )
-                return position
+            return position
+
+        if decision.action == "BUY" and decision.confidence < threshold:
+            logger.info(
+                "Adaptive trade gate rejected decision",
+                market_id=market.market_id,
+                confidence=decision.confidence,
+                threshold=threshold,
+                signal_thresholds=signal_thresholds.to_dict() if signal_thresholds else None,
+            )
+            await db_manager.record_market_analysis(
+                market.market_id,
+                "ADAPTIVE_THRESHOLD",
+                confidence,
+                total_analysis_cost,
+                f"Confidence {confidence:.3f} below adaptive threshold {threshold:.3f}",
+            )
 
         return None
 

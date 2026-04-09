@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 from openai import AsyncOpenAI
 
 from src.config.settings import settings
+from src.utils.signal_thresholds import calculate_news_relevance_floor
 from src.data.news_aggregator import NewsAggregator, NewsArticle
 from src.utils.logging_setup import TradingLoggerMixin
 
@@ -210,7 +211,15 @@ class SentimentAnalyzer(TradingLoggerMixin):
             await self._news.fetch_all()
 
             # Find relevant articles
-            relevant = self._news.get_relevant_articles(market_title, max_articles=5)
+            relevance_floor = calculate_news_relevance_floor(
+                self._news.cached_article_count,
+                base=settings.sentiment.relevance_threshold,
+            )
+            relevant = self._news.get_relevant_articles(
+                market_title,
+                max_articles=5,
+                min_relevance=relevance_floor,
+            )
 
             if not relevant:
                 return (

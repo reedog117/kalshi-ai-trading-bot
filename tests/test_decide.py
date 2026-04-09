@@ -19,6 +19,9 @@ async def test_make_decision_for_market_creates_position():
     Test that the decision engine correctly creates a position when the LLM returns a BUY decision.
     Uses real Kalshi API and XAI client - no mocks.
     """
+    if not os.path.exists("kalshi_private_key.pem"):
+        pytest.skip("Kalshi private key fixture not present in this environment")
+
     db_manager = DatabaseManager(db_path=TEST_DB)
     await db_manager.initialize()
     

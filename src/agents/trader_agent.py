@@ -47,6 +47,27 @@ class TraderAgent(BaseAgent):
 
     def _build_prompt(self, market_data: dict, context: dict) -> str:
         summary = self.format_market_summary(market_data)
+        signal_thresholds = context.get("signal_thresholds")
+        signal_block = ""
+        if signal_thresholds:
+            if hasattr(signal_thresholds, "to_prompt_block"):
+                signal_block = f"\n\n{signal_thresholds.to_prompt_block()}"
+            elif isinstance(signal_thresholds, dict):
+                notes = signal_thresholds.get("notes", [])
+                if isinstance(notes, (list, tuple)):
+                    notes_str = "; ".join(str(note) for note in notes) if notes else "none"
+                else:
+                    notes_str = str(notes)
+                signal_block = (
+                    "\n\nAdaptive signal thresholds:\n"
+                    f"- news_relevance_floor={float(signal_thresholds.get('news_relevance_floor', 0.0)):.2f}\n"
+                    f"- forecaster_confidence_floor={float(signal_thresholds.get('forecaster_confidence_floor', 0.0)):.2f}\n"
+                    f"- risk_confidence_floor={float(signal_thresholds.get('risk_confidence_floor', 0.0)):.2f}\n"
+                    f"- trader_confidence_floor={float(signal_thresholds.get('trader_confidence_floor', 0.0)):.2f}\n"
+                    f"- healthy_signals={signal_thresholds.get('healthy_signals', 0)}/{signal_thresholds.get('available_signals', 0)}\n"
+                    f"- missing_signals={signal_thresholds.get('missing_signals', 0)}\n"
+                    f"- notes={notes_str}"
+                )
 
         # Assemble each agent's results into a structured briefing
         briefing_parts = []
@@ -124,7 +145,7 @@ class TraderAgent(BaseAgent):
         return (
             f"Review the following market and your team's analysis, then make "
             f"a final trading decision.\n\n"
-            f"=== MARKET ===\n{summary}\n\n"
+            f"=== MARKET ===\n{summary}{signal_block}\n\n"
             f"=== TEAM ANALYSIS ===\n{briefing}{portfolio_note}\n\n"
             f"Make your final BUY/SELL/SKIP decision. Be decisive but disciplined.\n"
             f"Return ONLY a JSON object inside a ```json``` code block."

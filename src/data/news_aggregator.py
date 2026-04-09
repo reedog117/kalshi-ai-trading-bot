@@ -119,6 +119,7 @@ class NewsAggregator(TradingLoggerMixin):
         self,
         market_title: str,
         max_articles: int = 5,
+        min_relevance: Optional[float] = None,
     ) -> List[Tuple[NewsArticle, float]]:
         """
         Return articles from the cache scored by relevance to *market_title*.
@@ -129,20 +130,30 @@ class NewsAggregator(TradingLoggerMixin):
 
         Returns:
             List of (NewsArticle, relevance_score) tuples sorted by score desc.
-            Only articles meeting the configured relevance_threshold are included.
+            Only articles meeting the configured relevance threshold are included.
         """
         keywords = self._extract_keywords(market_title)
         if not keywords:
             return []
 
+        threshold = (
+            settings.sentiment.relevance_threshold
+            if min_relevance is None
+            else min_relevance
+        )
         scored: List[Tuple[NewsArticle, float]] = []
         for article in self._cache:
             score = self._score_relevance(article, keywords)
-            if score >= settings.sentiment.relevance_threshold:
+            if score >= threshold:
                 scored.append((article, score))
 
         scored.sort(key=lambda pair: pair[1], reverse=True)
         return scored[:max_articles]
+
+    @property
+    def cached_article_count(self) -> int:
+        """Return the number of cached articles currently available."""
+        return len(self._cache)
 
     # ------------------------------------------------------------------
     # Internal helpers

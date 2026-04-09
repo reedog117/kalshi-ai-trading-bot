@@ -22,6 +22,7 @@ from src.agents.risk_manager_agent import RiskManagerAgent
 from src.agents.trader_agent import TraderAgent
 from src.agents.forecaster_agent import ForecasterAgent
 from src.agents.news_analyst_agent import NewsAnalystAgent
+from src.utils.signal_thresholds import build_signal_thresholds
 from src.utils.logging_setup import get_trading_logger
 
 logger = get_trading_logger("debate")
@@ -157,6 +158,17 @@ class DebateRunner:
         # ==================================================================
         # Step 4: Trader makes final call
         # ==================================================================
+        signal_thresholds = build_signal_thresholds(
+            market_data=market_data,
+            step_results={**step_results, "risk_manager": risk_result},
+            news_summary=str(context.get("news_summary", market_data.get("news_summary", ""))),
+            base_trade_confidence=float(context.get("base_trade_confidence", 0.6)),
+        )
+        context["signal_thresholds"] = signal_thresholds.to_dict()
+        transcript_parts.append(
+            self._format_threshold_block(signal_thresholds)
+        )
+
         trader_result = await self._run_step(
             "trader", market_data, context, get_completions, "Step 4: FINAL DECISION"
         )
@@ -183,6 +195,26 @@ class DebateRunner:
         # Merge trader reasoning with debate transcript
         trader_reasoning = trader_result.get("reasoning", "")
         full_reasoning = f"{trader_reasoning}\n\n--- DEBATE TRANSCRIPT ---\n{transcript}"
+
+        trader_confidence = float(trader_result.get("confidence", 0.0))
+        if trader_result.get("action", "SKIP").upper() != "SKIP" and trader_confidence < signal_thresholds.trader_confidence_floor:
+            logger.info(
+                "Trader confidence below adaptive threshold; converting to SKIP",
+                confidence=round(trader_confidence, 4),
+                threshold=signal_thresholds.trader_confidence_floor,
+                healthy_signals=signal_thresholds.healthy_signals,
+                available_signals=signal_thresholds.available_signals,
+            )
+            return self._skip_decision(
+                reasoning=(
+                    f"Adaptive signal gate rejected trade: confidence "
+                    f"{trader_confidence:.2f} < {signal_thresholds.trader_confidence_floor:.2f}. "
+                    f"{'; '.join(signal_thresholds.notes) if signal_thresholds.notes else 'No additional notes.'}"
+                ),
+                transcript=transcript,
+                step_results=step_results,
+                elapsed=elapsed,
+            )
 
         result = {
             "action": trader_result.get("action", "SKIP"),
@@ -330,6 +362,20 @@ class DebateRunner:
             lines.append(f"  reasoning: {reasoning[:500]}")
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _format_threshold_block(thresholds) -> str:
+        notes = "; ".join(thresholds.notes) if getattr(thresholds, "notes", None) else "none"
+        return (
+            "[ADAPTIVE SIGNAL THRESHOLDS]\n"
+            f"  news_relevance_floor: {thresholds.news_relevance_floor:.2f}\n"
+            f"  forecaster_confidence_floor: {thresholds.forecaster_confidence_floor:.2f}\n"
+            f"  risk_confidence_floor: {thresholds.risk_confidence_floor:.2f}\n"
+            f"  trader_confidence_floor: {thresholds.trader_confidence_floor:.2f}\n"
+            f"  healthy_signals: {thresholds.healthy_signals}/{thresholds.available_signals}\n"
+            f"  missing_signals: {thresholds.missing_signals}\n"
+            f"  notes: {notes}"
+        )
 
     # ------------------------------------------------------------------
     # Fallback

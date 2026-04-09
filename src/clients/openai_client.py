@@ -17,6 +17,7 @@ from json_repair import repair_json
 from src.config.settings import settings
 from src.utils.logging_setup import TradingLoggerMixin, log_error_with_context
 from src.utils.prompts import MULTI_AGENT_PROMPT_TPL
+from src.utils.signal_thresholds import SignalThresholds
 
 
 @dataclass
@@ -134,6 +135,27 @@ class OpenAIClient(TradingLoggerMixin):
         # Calculate dynamic max trade value based on portfolio balance
         available_balance = portfolio_data.get("available_balance", 0)
         max_trade_value = available_balance * (settings.trading.max_position_size_pct / 100)
+        signal_thresholds = market_data.get("signal_thresholds") or portfolio_data.get("signal_thresholds")
+        signal_block = ""
+        if signal_thresholds:
+            if isinstance(signal_thresholds, SignalThresholds):
+                signal_block = f"\n\n{signal_thresholds.to_prompt_block()}"
+            elif isinstance(signal_thresholds, dict):
+                notes = signal_thresholds.get("notes", [])
+                if isinstance(notes, (list, tuple)):
+                    notes_str = "; ".join(str(note) for note in notes) if notes else "none"
+                else:
+                    notes_str = str(notes)
+                signal_block = (
+                    "\n\nAdaptive signal thresholds:\n"
+                    f"- news_relevance_floor={float(signal_thresholds.get('news_relevance_floor', 0.0)):.2f}\n"
+                    f"- forecaster_confidence_floor={float(signal_thresholds.get('forecaster_confidence_floor', 0.0)):.2f}\n"
+                    f"- risk_confidence_floor={float(signal_thresholds.get('risk_confidence_floor', 0.0)):.2f}\n"
+                    f"- trader_confidence_floor={float(signal_thresholds.get('trader_confidence_floor', 0.0)):.2f}\n"
+                    f"- healthy_signals={signal_thresholds.get('healthy_signals', 0)}/{signal_thresholds.get('available_signals', 0)}\n"
+                    f"- missing_signals={signal_thresholds.get('missing_signals', 0)}\n"
+                    f"- notes={notes_str}"
+                )
         
         prompt_params = {
             "title": market_data['title'],
@@ -149,7 +171,7 @@ class OpenAIClient(TradingLoggerMixin):
             "max_trade_value": max_trade_value,
             "max_position_pct": settings.trading.max_position_size_pct
         }
-        return MULTI_AGENT_PROMPT_TPL.format(**prompt_params)
+        return MULTI_AGENT_PROMPT_TPL.format(**prompt_params) + signal_block
 
     async def _make_completion_request(
         self,

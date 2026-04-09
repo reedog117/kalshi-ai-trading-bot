@@ -22,6 +22,7 @@ from xai_sdk.search import SearchParameters
 from src.config.settings import settings
 from src.utils.logging_setup import TradingLoggerMixin, log_error_with_context
 from src.utils.prompts import SIMPLIFIED_PROMPT_TPL
+from src.utils.signal_thresholds import SignalThresholds
 
 
 @dataclass
@@ -553,6 +554,27 @@ Provide a brief, factual summary under {max_length//2} words. If no current info
         
         # Truncate news summary to save tokens
         truncated_news = news_summary[:500] + "..." if len(news_summary) > 500 else news_summary
+        signal_thresholds = market_data.get("signal_thresholds") or portfolio_data.get("signal_thresholds")
+        signal_block = ""
+        if signal_thresholds:
+            if isinstance(signal_thresholds, SignalThresholds):
+                signal_block = f"\n\n{signal_thresholds.to_prompt_block()}"
+            elif isinstance(signal_thresholds, dict):
+                notes = signal_thresholds.get("notes", [])
+                if isinstance(notes, (list, tuple)):
+                    notes_str = "; ".join(str(note) for note in notes) if notes else "none"
+                else:
+                    notes_str = str(notes)
+                signal_block = (
+                    "\n\nAdaptive signal thresholds:\n"
+                    f"- news_relevance_floor={float(signal_thresholds.get('news_relevance_floor', 0.0)):.2f}\n"
+                    f"- forecaster_confidence_floor={float(signal_thresholds.get('forecaster_confidence_floor', 0.0)):.2f}\n"
+                    f"- risk_confidence_floor={float(signal_thresholds.get('risk_confidence_floor', 0.0)):.2f}\n"
+                    f"- trader_confidence_floor={float(signal_thresholds.get('trader_confidence_floor', 0.0)):.2f}\n"
+                    f"- healthy_signals={signal_thresholds.get('healthy_signals', 0)}/{signal_thresholds.get('available_signals', 0)}\n"
+                    f"- missing_signals={signal_thresholds.get('missing_signals', 0)}\n"
+                    f"- notes={notes_str}"
+                )
         
         # Create concise prompt
         prompt = f"""Analyze this prediction market and decide whether to trade.
@@ -561,6 +583,7 @@ Market: {title}
 YES: {yes_price}¢ | NO: {no_price}¢ | Volume: ${volume:,.0f}
 
 News: {truncated_news}
+{signal_block}
 
 Rules:
 - Only trade if you have >10% edge (your probability - market price)
@@ -582,6 +605,27 @@ Required format:
         Create the full trading prompt with detailed analysis.
         """
         from src.utils.prompts import MULTI_AGENT_PROMPT_TPL
+        signal_thresholds = market_data.get("signal_thresholds") or portfolio_data.get("signal_thresholds")
+        signal_block = ""
+        if signal_thresholds:
+            if isinstance(signal_thresholds, SignalThresholds):
+                signal_block = f"\n\n{signal_thresholds.to_prompt_block()}"
+            elif isinstance(signal_thresholds, dict):
+                notes = signal_thresholds.get("notes", [])
+                if isinstance(notes, (list, tuple)):
+                    notes_str = "; ".join(str(note) for note in notes) if notes else "none"
+                else:
+                    notes_str = str(notes)
+                signal_block = (
+                    "\n\nAdaptive signal thresholds:\n"
+                    f"- news_relevance_floor={float(signal_thresholds.get('news_relevance_floor', 0.0)):.2f}\n"
+                    f"- forecaster_confidence_floor={float(signal_thresholds.get('forecaster_confidence_floor', 0.0)):.2f}\n"
+                    f"- risk_confidence_floor={float(signal_thresholds.get('risk_confidence_floor', 0.0)):.2f}\n"
+                    f"- trader_confidence_floor={float(signal_thresholds.get('trader_confidence_floor', 0.0)):.2f}\n"
+                    f"- healthy_signals={signal_thresholds.get('healthy_signals', 0)}/{signal_thresholds.get('available_signals', 0)}\n"
+                    f"- missing_signals={signal_thresholds.get('missing_signals', 0)}\n"
+                    f"- notes={notes_str}"
+                )
         
         # Use the existing comprehensive prompt
         return MULTI_AGENT_PROMPT_TPL.format(
@@ -596,7 +640,7 @@ Required format:
             max_trade_value=portfolio_data.get('max_trade_value', 100),
             max_position_pct=portfolio_data.get('max_position_pct', 5),
             ev_threshold=10  # 10% EV threshold
-        )
+        ) + signal_block
 
     def _parse_trading_decision(self, response_text: str) -> Optional[TradingDecision]:
         """

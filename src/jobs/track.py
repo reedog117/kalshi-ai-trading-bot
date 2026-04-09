@@ -12,6 +12,7 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional
 
+from src.data.technical_history_store import TechnicalHistoryStore
 from src.utils.database import DatabaseManager, Position, TradeLog
 from src.config.settings import settings
 from src.utils.logging_setup import setup_logging, get_trading_logger
@@ -31,9 +32,10 @@ async def should_exit_position(
         (should_exit, exit_reason, exit_price)
     """
     current_price = current_yes_price if position.side == "YES" else current_no_price
+    normalized_status = (market_status or "").strip().lower()
     
     # 1. Market resolution (original logic)
-    if market_status == 'closed':
+    if TechnicalHistoryStore.is_closed_status(normalized_status):
         # If market resolved, use the result to determine exit price
         if market_result:
             exit_price = 1.0 if market_result == position.side else 0.0
@@ -124,7 +126,10 @@ async def calculate_dynamic_exit_levels(position: Position) -> dict:
     
     return exit_levels
 
-async def run_tracking(db_manager: Optional[DatabaseManager] = None):
+async def run_tracking(
+    db_manager: Optional[DatabaseManager] = None,
+    technical_history_store: Optional[TechnicalHistoryStore] = None,
+):
     """
     Enhanced position tracking with smart exit strategies and sell limit orders.
     
@@ -139,6 +144,8 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None):
         await db_manager.initialize()
 
     kalshi_client = KalshiClient()
+    if technical_history_store is None:
+        technical_history_store = TechnicalHistoryStore()
 
     try:
         # Step 1: Place sell limit orders for profit-taking and stop-loss
@@ -232,6 +239,8 @@ async def run_tracking(db_manager: Optional[DatabaseManager] = None):
                     # Record the exit
                     await db_manager.add_trade_log(trade_log)
                     await db_manager.update_position_status(position.id, 'closed')
+                    if TechnicalHistoryStore.is_closed_status(market_status):
+                        await technical_history_store.purge_market_history(position.market_id)
                     
                     exits_executed += 1
                     logger.info(

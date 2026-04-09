@@ -6,10 +6,11 @@ and upserts them into the database.
 """
 import asyncio
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List
 
 from src.clients.kalshi_client import KalshiClient
+from src.data.technical_history_store import TechnicalHistoryStore
 from src.utils.database import DatabaseManager, Market
 from src.config.settings import settings
 from src.utils.logging_setup import get_trading_logger
@@ -21,11 +22,14 @@ async def process_and_queue_markets(
     queue: asyncio.Queue,
     existing_position_market_ids: set,
     logger,
+    technical_history_store: Optional[TechnicalHistoryStore] = None,
 ):
     """
     Transforms market data, upserts to DB, and puts eligible markets on the queue.
     """
     markets_to_upsert = []
+    history_snapshots = []
+    closed_market_ids = []
     for market_data in markets_data:
         # A simple approach is to take the average of bid and ask.
         # Kalshi API v2 uses dollar-denominated fields (yes_bid_dollars, yes_ask_dollars)
@@ -66,9 +70,38 @@ async def process_and_queue_markets(
         )
         markets_to_upsert.append(market)
 
+        observed_at = datetime.now(timezone.utc).isoformat()
+        if technical_history_store is not None:
+            if TechnicalHistoryStore.is_tradeable_status(market.status):
+                history_snapshots.append(
+                    {
+                        "market_id": market.market_id,
+                        "observed_at": observed_at,
+                        "yes_price": market.yes_price,
+                        "no_price": market.no_price,
+                        "volume": market.volume,
+                        "status": market.status,
+                        "title": market.title,
+                        "category": market.category,
+                        "expiration_ts": market.expiration_ts,
+                        "source": "market_ingestion",
+                        "tradeable": True,
+                        "metadata": {
+                            "has_position": market.has_position,
+                        },
+                    }
+                )
+            elif TechnicalHistoryStore.is_closed_status(market.status):
+                closed_market_ids.append(market.market_id)
+
     if markets_to_upsert:
         await db_manager.upsert_markets(markets_to_upsert)
         logger.info(f"Successfully upserted {len(markets_to_upsert)} markets.")
+
+        if technical_history_store is not None and history_snapshots:
+            await technical_history_store.record_market_snapshots(history_snapshots)
+        if technical_history_store is not None and closed_market_ids:
+            await technical_history_store.purge_market_histories(closed_market_ids)
 
         # Primary filtering criteria - MORE PERMISSIVE FOR MORE OPPORTUNITIES!
         min_volume: float = 100.0  # DECREASED: Much lower volume threshold (was 100, keeping low)
@@ -84,7 +117,8 @@ async def process_and_queue_markets(
         eligible_markets = [
             m
             for m in markets_to_upsert
-            if m.volume >= min_volume
+            if TechnicalHistoryStore.is_tradeable_status(m.status)
+            and m.volume >= min_volume
             # REMOVED TIME RESTRICTION - we can now trade markets with ANY deadline!
             # Dynamic exit strategies will handle timing automatically
             and (
@@ -108,6 +142,7 @@ async def run_ingestion(
     db_manager: DatabaseManager,
     queue: asyncio.Queue,
     market_ticker: Optional[str] = None,
+    technical_history_store: Optional[TechnicalHistoryStore] = None,
 ):
     """
     Main function for the market ingestion job.
@@ -121,6 +156,8 @@ async def run_ingestion(
     logger.info("Starting market ingestion job.", market_ticker=market_ticker)
 
     kalshi_client = KalshiClient()
+    if technical_history_store is None:
+        technical_history_store = TechnicalHistoryStore()
 
     try:
         # Get all market IDs with existing positions
@@ -136,6 +173,7 @@ async def run_ingestion(
                     queue,
                     existing_position_market_ids,
                     logger,
+                    technical_history_store=technical_history_store,
                 )
             else:
                 logger.warning(f"Could not find market with ticker: {market_ticker}")
@@ -145,19 +183,20 @@ async def run_ingestion(
             while True:
                 response = await kalshi_client.get_markets(limit=100, cursor=cursor)
                 markets_page = response.get("markets", [])
-
-                active_markets = [m for m in markets_page if m["status"] == "active"]
-                if active_markets:
-                    logger.info(
-                        f"Fetched {len(markets_page)} markets, {len(active_markets)} are active."
-                    )
-                    await process_and_queue_markets(
-                        active_markets,
-                        db_manager,
-                        queue,
-                        existing_position_market_ids,
-                        logger,
-                    )
+                tradeable_markets = [
+                    m for m in markets_page if TechnicalHistoryStore.is_tradeable_status(m.get("status"))
+                ]
+                logger.info(
+                    f"Fetched {len(markets_page)} markets, {len(tradeable_markets)} are tradeable."
+                )
+                await process_and_queue_markets(
+                    markets_page,
+                    db_manager,
+                    queue,
+                    existing_position_market_ids,
+                    logger,
+                    technical_history_store=technical_history_store,
+                )
 
                 cursor = response.get("cursor")
                 if not cursor:
